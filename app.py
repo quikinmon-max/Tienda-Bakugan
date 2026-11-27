@@ -69,7 +69,8 @@ def obtener_configuraciones():
             "monto": [{"id": str(uuid.uuid4())[:8], "min_total": 2000.0, "porcentaje": 10.0, "activa": True}],
             "promo_3x2": False,
             "promo_15_off": False,
-            "promo_mayorista": {"activa": False, "precio": 200.0},
+            "promo_mayorista": {"activa": False, "precio": 200.0, "minimo": 100},
+            "promo_medio_mayoreo": {"activa": False, "precio": 250.0, "minimo": 30},
             "envio_gratis": {"activa": False, "monto_minimo": 2500.0}
         }
         col_config.insert_one({"_id": "promociones", **promos})
@@ -82,7 +83,10 @@ def obtener_configuraciones():
             promos["promo_15_off"] = False
             actualizar = True
         if "promo_mayorista" not in promos or isinstance(promos["promo_mayorista"], bool):
-            promos["promo_mayorista"] = {"activa": False, "precio": 200.0}
+            promos["promo_mayorista"] = {"activa": False, "precio": 200.0, "minimo": 100}
+            actualizar = True
+        if "promo_medio_mayoreo" not in promos or not isinstance(promos["promo_medio_mayoreo"], dict):
+            promos["promo_medio_mayoreo"] = {"activa": False, "precio": 250.0, "minimo": 30}
             actualizar = True
         if "envio_gratis" not in promos:
             promos["envio_gratis"] = {"activa": False, "monto_minimo": 2500.0}
@@ -170,17 +174,39 @@ if logo_b64: logo_b64, logo_mime = optimizar_imagen_sitio(logo_b64, 600)
 # ---------------- SISTEMA ANTICAÍDAS Y TEMPORIZADOR INTELIGENTE (CORREGIDO) ----------------
 TIPOS_FIGURA_MAYORISTA = ["Bakugan", "Trampa", "Vehículo", "Armamento", "BakuTech", "Set de Batalla", "Deka"]
 
-def mayorista_activo():
-    may = config_promos.get("promo_mayorista", {})
-    return isinstance(may, dict) and may.get("activa", False)
+# --- NIVELES DE MAYOREO (configurables desde 🎁 Gestor de Promociones) ---
+ETIQUETA_MAYORISTA = "👑 Mayorista"
+ETIQUETA_MEDIO_MAYOREO = "🥈 Medio Mayoreo"
+ETIQUETAS_MAYOREO = (ETIQUETA_MAYORISTA, ETIQUETA_MEDIO_MAYOREO)
+
+def niveles_mayoreo():
+    """Devuelve los niveles de mayoreo ACTIVOS: etiqueta -> {nombre, precio, minimo}."""
+    niveles = {}
+    for etiqueta, clave, nombre, precio_def, min_def in [
+        (ETIQUETA_MAYORISTA, "promo_mayorista", "Mayorista", 200.0, 100),
+        (ETIQUETA_MEDIO_MAYOREO, "promo_medio_mayoreo", "Medio Mayoreo", 250.0, 30),
+    ]:
+        cfg = config_promos.get(clave, {})
+        if isinstance(cfg, dict) and cfg.get("activa", False):
+            niveles[etiqueta] = {"nombre": nombre, "precio": float(cfg.get("precio", precio_def)), "minimo": int(cfg.get("minimo", min_def))}
+    return niveles
+
+def info_mayoreo(promo):
+    """Si la promo elegida es un nivel de mayoreo activo, regresa sus datos; si no, None."""
+    return niveles_mayoreo().get(str(promo))
+
+def es_promo_mayoreo_texto(promo):
+    """Para apartados ya guardados (aunque la promo ya esté apagada)."""
+    return str(promo).startswith(ETIQUETAS_MAYOREO)
 
 def contar_figuras(items):
-    # BLINDAJE: el mínimo de 100 y el temporizador mayorista cuentan SOLO figuras (las que reciben el precio mayorista)
+    # BLINDAJE: el mínimo de piezas y el temporizador de mayoreo cuentan SOLO figuras (las que reciben el precio de mayoreo)
     return sum(1 for it in items if it.get("tipo", "Bakugan") in TIPOS_FIGURA_MAYORISTA)
 
 def calcular_limite_minutos(promo, items):
-    if str(promo).startswith("👑 Mayorista") and mayorista_activo():
-        return 60 if contar_figuras(items) >= 100 else 1440  # 24 horas para llenar el carrito
+    nivel = info_mayoreo(promo)
+    if nivel:
+        return 60 if contar_figuras(items) >= nivel["minimo"] else 1440  # 24 horas para llenar el carrito
     return 30
 
 if 'ultima_actividad_carrito' not in st.session_state:
@@ -213,9 +239,9 @@ if st.session_state.carrito and (hora_qro() - st.session_state.ultima_actividad_
     col_carritos.delete_one({"_id": st.session_state.session_id})
     # BLINDAJE: mensajes exactos (el carrito no aparta stock; las piezas se apartan hasta confirmar)
     if limite_minutos == 60:
-        st.warning("⏳ Tu carrito mayorista se vació por 1 hora de inactividad tras juntar 100 figuras. Vuelve a armarlo y confirma tu apartado para asegurar tus piezas.")
+        st.warning("⏳ Tu carrito de mayoreo se vació por 1 hora de inactividad tras juntar el mínimo de figuras. Vuelve a armarlo y confirma tu apartado para asegurar tus piezas.")
     elif limite_minutos == 1440:
-        st.warning("⏳ Tu carrito mayorista se vació tras 24 horas. Vuelve a armarlo y confirma tu apartado para asegurar tus piezas.")
+        st.warning("⏳ Tu carrito de mayoreo se vació tras 24 horas. Vuelve a armarlo y confirma tu apartado para asegurar tus piezas.")
     else:
         st.warning("⏳ Tu carrito se vació por 30 minutos de inactividad. Recuerda: las piezas solo quedan apartadas al confirmar tu pedido.")
 
@@ -301,7 +327,7 @@ if not st.session_state.welcome_shown and not es_admin_url:
     2. **Añade al Carrito:** Da clic en "🛒 Añadir". Revisa si la pieza es *Perfecta* 🟢 o si tiene *Detalle* 🟠.
     **REGLA DE ORO:** ¡Pícale **SOLO UNA VEZ** al botón de añadir por cada pieza que quieras!
     3. **Elige tu Promo:** Si hay más de una promoción activa, elige cuál te conviene más (No son acumulables).
-    4. **Confirma tu Compra:** Llena tus datos y manda el WhatsApp automático para congelar tus piezas. Tienes 30 mins para hacerlo (24 h si eliges la promo Mayorista).
+    4. **Confirma tu Compra:** Llena tus datos y manda el WhatsApp automático para congelar tus piezas. Tienes 30 mins para hacerlo (24 h si eliges una promo de Mayoreo).
 
     ---
     ### ⏱️ REGLAS DE APARTADO (¡Obligatorio leer!)
@@ -366,7 +392,7 @@ def abrir_tutorial():
     st.markdown("""
     1. **Añade al Carrito:** Pícale "🛒 Añadir" **SOLO UNA VEZ** por pieza.
     2. **Elige tu Promo:** Selecciona la promoción que prefieras (no acumulables).
-    3. **Confirma:** Manda el WhatsApp automático. (Tienes 30 mins antes de que expire el carrito; 24 h en promo Mayorista).
+    3. **Confirma:** Manda el WhatsApp automático. (Tienes 30 mins antes de que expire el carrito; 24 h en promos de Mayoreo).
     
     ### ⏱️ REGLAS DE APARTADO
     * Obligatorio **anticipo del 10%**.
@@ -906,18 +932,30 @@ elif vista_admin == "🎁 Gestor de Promociones":
         config_promos["envio_gratis"]["monto_minimo"] = monto_env
         cambios = True
     
-    st.markdown("#### 👑 Promo Mayorista (Precio Especial)")
-    c1_may, c2_may, c3_may = st.columns([5, 2, 2])
-    promo_may_bd = config_promos.get("promo_mayorista", {})
-    if isinstance(promo_may_bd, bool): promo_may_bd = {"activa": promo_may_bd, "precio": 200.0}
-        
-    c1_may.info("Fija un precio parejo para TODAS las figuras (Aplica al superar 100 piezas)")
-    precio_may_input = c2_may.number_input("Precio $", min_value=0.0, step=10.0, value=float(promo_may_bd.get("precio", 200.0)), label_visibility="collapsed")
-    activa_may = c3_may.toggle("Activada", value=promo_may_bd.get("activa", False), key="tg_may")
-    
-    if activa_may != promo_may_bd.get("activa", False) or precio_may_input != promo_may_bd.get("precio", 200.0):
-        config_promos["promo_mayorista"] = {"activa": activa_may, "precio": precio_may_input}
-        cambios = True
+    # --- NIVELES DE MAYOREO: precio parejo para figuras a partir de X piezas ---
+    for titulo_niv, clave_niv, precio_def, min_def, tg_key in [
+        ("#### 👑 Promo Mayorista (Precio Especial)", "promo_mayorista", 200.0, 100, "tg_may"),
+        ("#### 🥈 Promo Medio Mayoreo (Precio Especial)", "promo_medio_mayoreo", 250.0, 30, "tg_medio"),
+    ]:
+        st.markdown(titulo_niv)
+        cfg_niv = config_promos.get(clave_niv, {})
+        if not isinstance(cfg_niv, dict): cfg_niv = {"activa": bool(cfg_niv), "precio": precio_def, "minimo": min_def}
+        precio_bd = float(cfg_niv.get("precio", precio_def))
+        minimo_bd = int(cfg_niv.get("minimo", min_def))
+
+        c1_niv, c2_niv, c3_niv, c4_niv = st.columns([4, 2, 2, 2])
+        c1_niv.info(f"Precio parejo para TODAS las figuras desde **{minimo_bd}** piezas")
+        precio_input = c2_niv.number_input("Precio c/u $", min_value=0.0, step=10.0, value=precio_bd, key=f"precio_{clave_niv}")
+        minimo_input = c3_niv.number_input("Mínimo de figuras", min_value=1, step=5, value=minimo_bd, key=f"minimo_{clave_niv}")
+        activa_input = c4_niv.toggle("Activada", value=cfg_niv.get("activa", False), key=tg_key)
+
+        if activa_input != cfg_niv.get("activa", False) or precio_input != precio_bd or int(minimo_input) != minimo_bd:
+            config_promos[clave_niv] = {"activa": activa_input, "precio": float(precio_input), "minimo": int(minimo_input)}
+            cambios = True
+
+    _may = config_promos.get("promo_mayorista", {}); _med = config_promos.get("promo_medio_mayoreo", {})
+    if isinstance(_may, dict) and isinstance(_med, dict) and _may.get("activa") and _med.get("activa") and int(_med.get("minimo", 30)) >= int(_may.get("minimo", 100)):
+        st.warning("⚠️ Ojo: el Medio Mayoreo debería pedir MENOS figuras que el Mayorista.")
 
     if config_promos.get("volumen"):
         st.markdown("#### 📦 Promociones por Volumen Activas/Inactivas")
@@ -1349,9 +1387,9 @@ elif vista_admin == "📋 Ver Apartados":
             with col_conf:
                 with st.expander("✅ Vender"):
                     # BLINDAJE: los pedidos mayoristas no califican para envío gratis (igual que en el carrito del cliente)
-                    es_pedido_mayorista = any(str(it.get("promo", "")).startswith("👑 Mayorista") for it in items)
+                    es_pedido_mayorista = any(es_promo_mayoreo_texto(it.get("promo", "")) for it in items)
                     if es_pedido_mayorista:
-                        st.info("👑 Pedido Mayorista: no aplica envío gratis.")
+                        st.info("👑 Pedido de Mayoreo: no aplica envío gratis.")
                     elif config_promos.get("envio_gratis", {}).get("activa", False) and total_cliente >= config_promos.get("envio_gratis", {}).get("monto_minimo", 2500.0):
                         st.success("🚚 ¡Este cliente califica para ENVÍO GRATIS!")
                         
@@ -1624,10 +1662,9 @@ else:
         if config_promos.get("promo_3x2", False): opciones_promo.append("🌟 Súper 3x2")
         if config_promos.get("promo_15_off", False): opciones_promo.append("🔥 15% OFF")
         
-        # Leemos el precio dinámico de la promo mayorista y ajustamos el texto del menú
-        precio_may_dinamico = config_promos.get("promo_mayorista", {}).get("precio", 200.0) if isinstance(config_promos.get("promo_mayorista", {}), dict) else 200.0
-        if config_promos.get("promo_mayorista", {}).get("activa", False): 
-            opciones_promo.append(f"👑 Mayorista")
+        # Niveles de mayoreo activos (sin revelar el precio en el selector)
+        for etiqueta_niv in niveles_mayoreo().keys():
+            opciones_promo.append(etiqueta_niv)
             
         if config_promos.get("volumen", []) and any(p["activa"] for p in config_promos["volumen"]): opciones_promo.append("📦 Precio por Volumen")
         if config_promos.get("monto", []) and any(p["activa"] for p in config_promos["monto"]): opciones_promo.append("🤑 Descuento por Monto")
@@ -1666,13 +1703,16 @@ else:
                     st.rerun()
                     
         # --- LETRERO MODO MAYORISTA ---
-        if promo_seleccionada.startswith("👑 Mayorista"):
+        nivel_letrero = info_mayoreo(promo_seleccionada)
+        if nivel_letrero:
             figuras_llevas = contar_figuras(st.session_state.carrito)
+            icono_niv = "👑" if promo_seleccionada == ETIQUETA_MAYORISTA else "🥈"
+            degradado_niv = "#8e44ad, #f1c40f" if promo_seleccionada == ETIQUETA_MAYORISTA else "#2c3e50, #95a5a6"
             st.markdown(f"""
-            <div style="background: linear-gradient(90deg, #8e44ad, #f1c40f); padding: 15px; border-radius: 8px; text-align: center; color: white; margin-bottom: 10px;">
-                <h3 style="margin: 0; color: white;">👑 ¡Modo Mayorista Activado!</h3>
-                <p style="margin: 0; font-size: 16px;">Arma tu lote de <b>100 figuras o más</b> y llévatelas a precio especial de mayoreo. Tienes <b>24 horas</b> para completar tu carrito.</p>
-                <p style="margin: 5px 0 0 0; font-size: 15px;">🛒 Llevas <b>{figuras_llevas} / 100</b> figuras</p>
+            <div style="background: linear-gradient(90deg, {degradado_niv}); padding: 15px; border-radius: 8px; text-align: center; color: white; margin-bottom: 10px;">
+                <h3 style="margin: 0; color: white;">{icono_niv} ¡Modo {nivel_letrero['nombre']} Activado!</h3>
+                <p style="margin: 0; font-size: 16px;">Arma tu lote de <b>{nivel_letrero['minimo']} figuras o más</b> y llévatelas a precio especial de mayoreo. Tienes <b>24 horas</b> para completar tu carrito.</p>
+                <p style="margin: 5px 0 0 0; font-size: 15px;">🛒 Llevas <b>{figuras_llevas} / {nivel_letrero['minimo']}</b> figuras</p>
             </div>
             """, unsafe_allow_html=True)
 
@@ -1698,21 +1738,23 @@ else:
             promos_volumen_aplicables = {}
             mejor_promo_monto = None
             
-            if promo_seleccionada.startswith("👑 Mayorista"):
+            nivel_carrito = info_mayoreo(promo_seleccionada)
+            if nivel_carrito:
+                icono_c = "👑" if promo_seleccionada == ETIQUETA_MAYORISTA else "🥈"
                 piezas_con_descuento_may = 0
                 for ip in items_procesados:
                     if ip["item"].get("tipo") in tipos_con_atributo: 
-                        ip["precio_efec"] = float(precio_may_dinamico)
+                        ip["precio_efec"] = nivel_carrito["precio"]
                         ip["es_promo_mayorista"] = True
                         piezas_con_descuento_may += 1
                 if piezas_con_descuento_may > 0:
-                    faltan_may = max(0, 100 - piezas_con_descuento_may)
+                    faltan_may = max(0, nivel_carrito["minimo"] - piezas_con_descuento_may)
                     if faltan_may > 0:
-                        textos_promos_activas.append(f"👑 Pedido Mayorista: llevas {piezas_con_descuento_may} de 100 figuras. ¡Te faltan {faltan_may} para poder confirmar!")
+                        textos_promos_activas.append(f"{icono_c} Pedido {nivel_carrito['nombre']}: llevas {piezas_con_descuento_may} de {nivel_carrito['minimo']} figuras. ¡Te faltan {faltan_may} para poder confirmar!")
                     else:
-                        textos_promos_activas.append(f"👑 ¡Pedido Mayorista listo! Llevas {piezas_con_descuento_may} figuras. Ya puedes confirmar tu apartado.")
+                        textos_promos_activas.append(f"{icono_c} ¡Pedido {nivel_carrito['nombre']} listo! Llevas {piezas_con_descuento_may} figuras. Ya puedes confirmar tu apartado.")
                 else:
-                    textos_promos_activas.append("⚠️ La promo mayorista está activa, pero no hay figuras en tu carrito.")
+                    textos_promos_activas.append(f"⚠️ La promo {nivel_carrito['nombre']} está activa, pero no hay figuras en tu carrito.")
 
             if promo_seleccionada == "📦 Precio por Volumen":
                 for p_vol in config_promos.get("volumen", []):
@@ -1772,7 +1814,7 @@ else:
                 if ip["es_promo_3x2"]: ip["precio_final"], ip["msg_wa"] = 0.0, " (¡Gratis 3x2!)"
                 elif ip["es_promo_15"]: ip["precio_final"], ip["msg_wa"] = ip["precio_efec"], " (-15%)"
                 elif ip["es_promo_vol"]: ip["precio_final"], ip["msg_wa"] = ip["precio_efec"], f" (Promo ${ip['precio_efec']})"
-                elif ip.get("es_promo_mayorista"): ip["precio_final"], ip["msg_wa"] = ip["precio_efec"], " (Mayorista)"
+                elif ip.get("es_promo_mayorista"): ip["precio_final"], ip["msg_wa"] = ip["precio_efec"], f" ({nivel_carrito['nombre'] if nivel_carrito else 'Mayoreo'})"
                 elif mejor_promo_monto: ip["precio_final"], ip["msg_wa"] = ip["precio_efec"] * (1 - (mejor_promo_monto["porcentaje"] / 100.0)), f" (-{mejor_promo_monto['porcentaje']}%)"
                 else: ip["precio_final"], ip["msg_wa"] = ip["precio_efec"], ""
                 total_carrito += ip["precio_final"]
@@ -1781,7 +1823,7 @@ else:
             aplica_envio_gratis = False
             promo_envio = config_promos.get("envio_gratis", {})
             if promo_envio.get("activa", False) and total_carrito >= promo_envio.get("monto_minimo", 2500.0):
-                if not promo_seleccionada.startswith("👑 Mayorista"):
+                if not info_mayoreo(promo_seleccionada):
                     aplica_envio_gratis = True
                     textos_promos_activas.append("🚚 ¡Felicidades! Tu compra califica para ENVÍO GRATIS.")
             
@@ -1818,8 +1860,9 @@ else:
                                 
                             # --- CANDADO ANTI-TRAMPAS MAYORISTA ---
                             figuras_mayorista = sum(1 for ip in items_procesados if ip.get("es_promo_mayorista"))
-                            if promo_seleccionada.startswith("👑 Mayorista") and figuras_mayorista < 100:
-                                st.error(f"⚠️ Para confirmar tu pedido con precio Mayorista necesitas mínimo 100 figuras (Bakugans, Trampas, Vehículos, etc.). Llevas {figuras_mayorista}.")
+                            nivel_checkout = info_mayoreo(promo_seleccionada)
+                            if nivel_checkout and figuras_mayorista < nivel_checkout["minimo"]:
+                                st.error(f"⚠️ Para confirmar tu pedido con precio {nivel_checkout['nombre']} necesitas mínimo {nivel_checkout['minimo']} figuras (Bakugans, Trampas, Vehículos, etc.). Llevas {figuras_mayorista}.")
                                 st.session_state.bloqueo_checkout = False
                             else:
                                 # --- BLINDAJE 1: revisamos stock contando piezas repetidas (ej. la misma carta 2 veces por la ruleta) ---
@@ -1907,8 +1950,9 @@ else:
         if config_promos.get("promo_3x2", False): banner_frases.append("🌟 <b>¡SÚPER 3x2! Llevas 3, Pagas 2</b>")
         if config_promos.get("promo_15_off", False): banner_frases.append("🔥 <b>15% OFF</b>")
         
-        if config_promos.get("promo_mayorista", {}).get("activa", False): 
-            banner_frases.append(f"👑 <b>¡MAYORISTA! Activo</b>")
+        for etiqueta_niv, datos_niv in niveles_mayoreo().items():
+            icono_b = "👑" if etiqueta_niv == ETIQUETA_MAYORISTA else "🥈"
+            banner_frases.append(f"{icono_b} <b>¡{datos_niv['nombre'].upper()}! desde {datos_niv['minimo']} figuras</b>")
             
         for p in config_promos.get("volumen", []):
             if p["activa"]: banner_frases.append(f"📦 <b>{p['min_piezas']}+ {p['categoria']}s a ${p['precio_fijo']:,.2f} c/u</b>")
@@ -1916,7 +1960,7 @@ else:
             if p["activa"]: banner_frases.append(f"🤑 <b>{p['porcentaje']}% OFF</b> en compras > ${p['min_total']:,.2f}")
         
         # --- ENVÍO GRATIS LIGADO EN LA BARRA DE PROMOS DE FORMA DINÁMICA ---
-        if config_promos.get("envio_gratis", {}).get("activa", False) and not promo_seleccionada.startswith("👑 Mayorista"):
+        if config_promos.get("envio_gratis", {}).get("activa", False) and not info_mayoreo(promo_seleccionada):
             m_env = config_promos["envio_gratis"].get("monto_minimo", 2500.0)
             banner_frases.append(f"🚚 <b>ENVÍO GRATIS en compras >= ${m_env:,.2f}</b>")
                 
@@ -2295,7 +2339,7 @@ else:
                                 en_carrito_normal = sum(1 for item in st.session_state.carrito if item["_id"] == prod["_id"] and item.get("variante") == "normal")
                                 en_carrito_detalle = sum(1 for item in st.session_state.carrito if item["_id"] == prod["_id"] and item.get("variante") == "detalle")
                                 
-                                es_modo_mayorista = promo_seleccionada.startswith("👑 Mayorista") and tipo_real in tipos_con_atributo
+                                es_modo_mayorista = info_mayoreo(promo_seleccionada) is not None and tipo_real in tipos_con_atributo
                                 
                                 if stock_normal > 0:
                                     if es_modo_mayorista:
